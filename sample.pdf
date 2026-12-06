@@ -1,0 +1,80 @@
+import time
+import requests
+from pypdf import PdfReader
+import pymupdf4llm
+
+# Uncomment the line below if you need to switch to Docling
+# from docling.document_converter import DocumentConverter
+
+PDF_PATH = "sample.pdf"
+OLLAMA_MODEL = "llama3.1:8b"
+USE_DOCLING = False  # Flip to True if pymupdf4llm fails the 4/4 test!
+
+# 1. NAIVE EXTRACTION (pypdf)
+def run_naive(pdf_path):
+    start = time.perf_counter()
+    reader = PdfReader(pdf_path)
+    text = "\n\n".join([page.extract_text() or "" for page in reader.pages])
+    elapsed = time.perf_counter() - start
+    
+    with open("naive_out.txt", "w", encoding="utf-8") as f:
+        f.write(text)
+    return text, elapsed
+
+# 2. LAYOUT-AWARE EXTRACTION (pymupdf4llm or Docling)
+def run_layout_aware(pdf_path, use_docling=False):
+    start = time.perf_counter()
+    if not use_docling:
+        md_text = pymupdf4llm.to_markdown(pdf_path)
+    else:
+        converter = DocumentConverter()
+        result = converter.convert(pdf_path)
+        md_text = result.document.export_to_markdown()
+    elapsed = time.perf_counter() - start
+    
+    with open("layout_out.md", "w", encoding="utf-8") as f:
+        f.write(md_text)
+    return md_text, elapsed
+
+# 3. STRICT LLM EVALUATION (Ollama)
+def ask_local_llm(context, question):
+    prompt = f"""You are a strict data extraction assistant. 
+Answer the question using ONLY the provided context. 
+If the answer cannot be reliably determined or numbers are scrambled, reply "INSUFFICIENT DATA".
+Do not guess or use outside knowledge.
+
+CONTEXT:
+{context[:15000]} 
+
+QUESTION: {question}
+ANSWER:"""
+
+    response = requests.post(
+        "http://localhost:11434/api/generate",
+        json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False, "options": {"temperature": 0.0}}
+    )
+    return response.json().get("response", "").strip()
+
+if __name__ == "__main__":
+    print(f"--- Benchmarking {PDF_PATH} ---")
+    
+    naive_text, naive_time = run_naive(PDF_PATH)
+    print(f"[Naive - pypdf]      Time: {naive_time:.2f}s | Chars: {len(naive_text):,}")
+    
+    parser_name = "Docling" if USE_DOCLING else "PyMuPDF4LLM"
+    layout_text, layout_time = run_layout_aware(PDF_PATH, USE_DOCLING)
+    print(f"[Layout - {parser_name}] Time: {layout_time:.2f}s | Chars: {len(layout_text):,}\n")
+
+    # Customize these 4 questions to match your specific PDF!
+    # (Defaults below are tailored for 'Attention Is All You Need' - 1706.03762.pdf)
+    questions = [
+        "1. [Cell Lookup] In Table 2, what is the EN-DE BLEU score for the 'Transformer (big)' model?",
+        "2. [Cell Lookup] In Table 2, what is the EN-FR Training Cost (FLOPs) for 'ConvS2S'?",
+        "3. [Cell Lookup] In Table 2, what is the EN-DE BLEU score for 'MoE'?",
+        "4. [Column Flow] On Page 1, what is the exact sentence that starts at the bottom of the left column and finishes at the top of the right column?"
+    ]
+
+    for q in questions:
+        print(f"\n{q}")
+        print(f"  -> Naive LLM Answer:  {ask_local_llm(naive_text, q)}")
+        print(f"  -> Layout LLM Answer: {ask_local_llm(layout_text, q)}")
